@@ -174,6 +174,7 @@ const TYPES = ['band', 'band_support', 'solo_acoustic', 'solo', 'other'];
 async function upsert(req, env, id) {
   const b = await req.json();
   if (!b.date || !b.title || !b.venue) return json({ error: 'date/title/venue は必須です' }, 400);
+  const links = cleanLinks(b);
   const entry = {
     id: id || crypto.randomUUID().slice(0, 8),
     date: b.date, title: b.title, venue: b.venue,
@@ -188,7 +189,8 @@ async function upsert(req, env, id) {
     pref: String(b.pref || '').trim(),
     lineup: String(b.lineup || '').trim(),
     reserve: !!b.reserve,
-    note: b.note || '', link: b.link || '',
+    note: b.note || '',
+    links, link: links[0] ? links[0].url : '',   // link は旧形式（1件だけ）の名残。先頭のURLを入れておく
     images: Array.isArray(b.images)
       ? b.images.filter(s => typeof s === 'string' && /^img_[\w-]+$/.test(s)).slice(0, 4)
       : [],
@@ -234,6 +236,15 @@ async function publicNews(env) {
     'access-control-allow-origin': '*',
     'cache-control': 'public, max-age=60'
   });
+}
+
+/** チケットリンク [{label, url}]。旧形式の link（URL 1件）だけが来た場合も受け付ける */
+function cleanLinks(b) {
+  const src = Array.isArray(b.links) ? b.links : (b.link ? [{ label: '', url: b.link }] : []);
+  return src
+    .map(l => ({ label: String((l && l.label) || '').trim().slice(0, 40), url: String((l && l.url) || '').trim() }))
+    .filter(l => /^https?:\/\//i.test(l.url))
+    .slice(0, 10);
 }
 
 async function upsertNews(req, env, id) {
@@ -310,7 +321,7 @@ async function aiParse(req, env) {
  "pref": "東京都",              // 会場の都道府県。47都道府県の正式名称で。会場名や地名（例: 池袋→東京都、心斎橋→大阪府）から推測してよい。海外なら国名・都市名（例: 台湾・台北）。判断できなければ空文字
  "lineup": "",                  // 出演バンド・アーティストを全て改行(\\n)区切りで。銀幕一楼とTIMECAFE自身も含める。不明なら空文字
  "note": "",                    // 入場順・注意事項など。複数あれば改行(\\n)区切り。なければ空文字
- "link": ""                     // チケットURL等。なければ空文字
+ "links": [{"label": "e+", "url": "https://..."}]  // チケット購入・詳細ページのURLを全て。labelは販売元やチケットの種類（例: e+、ローチケ、チケットぴあ、TIGET、配信チケット）。販売元が分からなければlabelは空文字。URLがなければ空配列
 }
 不明な項目は空文字または空配列にする。推測で埋めない。JSON以外の文字は出力しない。`;
 
@@ -553,6 +564,7 @@ button.small{padding:5px 12px;font-size:.78rem}
 button.danger{border-color:#a33;color:#a33}
 button.ghost{border-style:dashed;color:var(--soft);width:100%;margin-top:8px}
 .trow{display:grid;grid-template-columns:1fr 130px 40px;gap:8px;margin-top:8px;align-items:center}
+.lrow{grid-template-columns:minmax(0,2fr) minmax(0,3fr) 40px}
 .trow button{padding:8px 0;color:#a33;border-color:var(--line)}
 .item{display:flex;gap:12px;align-items:center;padding:12px 4px;border-bottom:1px solid var(--line);flex-wrap:wrap}
 .item .d{font-weight:700;white-space:nowrap}
@@ -680,7 +692,10 @@ button.ghost{border-style:dashed;color:var(--soft);width:100%;margin-top:8px}
       <button type="button" class="ghost" id="addTicket">＋ 料金項目を追加（学割・配信など）</button>
       <label>ドリンク代</label><input id="drink" list="dl-drink" autocomplete="off" placeholder="例: +1drink ¥600 / +2D">
       <label>出演（対バン含む全バンド・改行区切り）</label><textarea id="lineup" rows="4" placeholder="銀幕一楼とTIMECAFE&#10;○○バンド&#10;△△（O.A.）"></textarea>
-      <label>チケット/詳細リンク</label><input id="link" type="url" placeholder="https://（毎回貼り付け。候補保存はされません）">
+      <label>チケット/詳細リンク</label>
+      <div id="links"></div>
+      <button type="button" class="ghost" id="addLink">＋ リンクを追加（e+・ローチケなど）</button>
+      <p class="hint">左の欄に書いた名前（e+、ローチケなど）が、そのままボタンの文字になります。空欄なら「チケット・詳細はこちら」と表示されます。</p>
       <label class="chk"><input type="checkbox" id="reserve"> この公演ページに「チケット取り置きフォーム」のリンクを載せる</label>
       <label>備考（改行OK）</label><textarea id="note" rows="3" placeholder="入場順・注意事項など"></textarea>
       <label>フライヤー画像（最大4枚・自動で縮小されます）</label>
@@ -793,6 +808,35 @@ function getTickets(){
 }
 $('addTicket').onclick = ()=>ticketRow();
 
+/* ---- チケットリンク行 ---- */
+function linkRow(label='', url=''){
+  const div = document.createElement('div');
+  div.className = 'trow lrow';
+  div.innerHTML = '<input class="llabel" maxlength="40" placeholder="e+ / ローチケ など" aria-label="ボタンに表示する名前" value="'+esc(label)+'">'
+    + '<input class="lurl" type="url" placeholder="https://" aria-label="リンク先URL" value="'+esc(url)+'">'
+    + '<button type="button" title="削除">×</button>';
+  const l = div.querySelector('.llabel'), u = div.querySelector('.lurl');
+  /* 名前だけ書いてURLを忘れたまま保存しないように */
+  const sync = ()=>{ u.required = !!l.value.trim(); };
+  div.querySelector('button').onclick = ()=>{ div.remove(); if(!document.querySelector('#links .lrow')) linkRow(); preview(); };
+  div.querySelectorAll('input').forEach(i=>i.addEventListener('input', ()=>{ sync(); preview(); }));
+  sync();
+  $('links').appendChild(div);
+}
+function setLinks(list){
+  $('links').innerHTML='';
+  (list && list.length ? list : [{label:'',url:''}]).forEach(x=>linkRow(x.label||'', x.url||''));
+}
+function getLinks(){
+  return [...document.querySelectorAll('#links .lrow')].map(r=>({
+    label: r.querySelector('.llabel').value.trim(),
+    url: r.querySelector('.lurl').value.trim()
+  })).filter(x=>x.url);
+}
+/* 旧形式（link 1件だけ）の公演も同じ形で扱う */
+function linksOf(e){ return e.links && e.links.length ? e.links : (e.link ? [{label:'',url:e.link}] : []); }
+$('addLink').onclick = ()=>{ linkRow(); };
+
 /* ---- 都道府県 ---- */
 (function initPref(){
   const sel = $('pref');
@@ -826,7 +870,7 @@ function formEntry(){
   return { date:$('date').value, title:$('title').value.trim(), venue:$('venue').value.trim(),
     type:$('type').value, typeLabel:$('typeLabel').value.trim(),
     open:$('open').value.trim(), start:$('start').value.trim(),
-    tickets:getTickets(), images:images.slice(0,4), drink:$('drink').value.trim(), pref:prefVal(), lineup:$('lineup').value.trim(), reserve:$('reserve').checked, note:$('note').value.trim(), link:$('link').value.trim(), publishAt:$('publishAt').value };
+    tickets:getTickets(), images:images.slice(0,4), drink:$('drink').value.trim(), pref:prefVal(), lineup:$('lineup').value.trim(), reserve:$('reserve').checked, note:$('note').value.trim(), links:getLinks(), publishAt:$('publishAt').value };
 }
 function preview(){
   const e = formEntry();
@@ -856,11 +900,11 @@ function preview2(e){
     + '<div class="e-head"><p class="e-date">'+dateStr+'</p><h3>'+esc(e.title||'タイトル')+'</h3></div>'
     + '<div class="e-body"><dl>'+rows.join('')+'</dl>'
     + ((e.images||[]).length?'<div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">'+e.images.map(id=>'<img src="/img/'+id+'" style="width:90px;height:90px;object-fit:cover;border-radius:4px;border:1px solid var(--line)">').join('')+'</div>':'')
-    + (e.link?'<span class="e-btn">チケット・詳細はこちら</span>':'')
+    + linksOf(e).map(l=>'<span class="e-btn">'+esc(l.label||'チケット・詳細はこちら')+'</span>').join(' ')
     + (e.reserve?' <span class="e-btn" style="background:transparent;border:1px solid var(--gold);color:var(--ink)">チケット取り置きフォーム</span>':'')
     + '</div></div>';
 }
-['date','title','venue','open','start','drink','lineup','note','link','typeLabel','prefLabel','publishAt'].forEach(id=>$(id).addEventListener('input', preview));
+['date','title','venue','open','start','drink','lineup','note','typeLabel','prefLabel','publishAt'].forEach(id=>$(id).addEventListener('input', preview));
 $('type').addEventListener('change', ()=>{ $('typeLabelWrap').hidden = $('type').value!=='other'; preview(); });
 $('pref').addEventListener('change', ()=>{ $('prefLabelWrap').hidden = $('pref').value!=='other'; preview(); });
 $('reserve').addEventListener('change', preview);
@@ -948,7 +992,8 @@ function applyParsed(r){
   if(r.pref) setPref(r.pref);
   if(r.lineup) $('lineup').value = r.lineup;
   if(r.note) $('note').value = r.note;
-  if(r.link) $('link').value = r.link;
+  const rl = linksOf(r).filter(l=>l && l.url);
+  if(rl.length) setLinks(rl);
   if(r.tickets && r.tickets.length){
     $('tickets').innerHTML='';
     r.tickets.forEach(t=>ticketRow(t.name, String(t.price)));
@@ -991,7 +1036,8 @@ $('importFile').addEventListener('change', ev=>{
       (o.tickets||[]).forEach(t=>ticketRow(t.name, String(t.price)));
       if(!(o.tickets||[]).length){ ticketRow('前売',''); ticketRow('当日',''); }
       if(o.drinks && o.drinks.length) $('drink').value = o.drinks.map(t=>t.name+' ¥'+t.price).join(' / ');
-      if(o.playguides && o.playguides[0] && o.playguides[0].url) $('link').value = o.playguides[0].url;
+      const pg = (o.playguides||[]).filter(g=>g && g.url).map(g=>({label:g.name||'', url:g.url}));
+      if(pg.length) setLinks(pg);
       if(o.otherInfo) $('note').value = String(o.otherInfo).split('\\n')[0];
       preview();
       msg('ジェネレータJSONを読み込みました。内容を確認して追加してください', true);
@@ -1026,9 +1072,10 @@ async function refresh(){
 
 window.edit = id => {
   const e = entries.find(x=>x.id===id); if(!e) return;
-  ['date','title','venue','type','typeLabel','open','start','drink','lineup','note','link','publishAt'].forEach(k=>$(k).value=e[k]||'');
+  ['date','title','venue','type','typeLabel','open','start','drink','lineup','note','publishAt'].forEach(k=>$(k).value=e[k]||'');
   $('typeLabelWrap').hidden = e.type!=='other';
   setPref(e.pref);
+  setLinks(linksOf(e));
   $('tickets').innerHTML='';
   (e.tickets&&e.tickets.length ? e.tickets : [{name:'前売',price:''},{name:'当日',price:''}]).forEach(t=>ticketRow(t.name,t.price));
   $('id').value = e.id;
@@ -1050,6 +1097,7 @@ function resetForm(){
   $('typeLabelWrap').hidden=true;
   $('prefLabelWrap').hidden=true;
   $('tickets').innerHTML=''; ticketRow('前売',''); ticketRow('当日','');
+  setLinks([]);
   images = []; newImageIds = new Set(); renderThumbs();
   $('formTitle').textContent='公演を追加'; $('submitBtn').textContent='追加する'; $('cancelEdit').hidden=true;
   preview();

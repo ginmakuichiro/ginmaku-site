@@ -135,10 +135,16 @@ async function save(env, list) {
   await env.DATA.put('schedule', JSON.stringify(list));
 }
 
+// 公開日時は「2027-01-01T20:00」の形（時差なし）で保存されている。Worker の時計は UTC なので、
+// そのまま読むと9時間遅れる。日本時間として解釈する
+function publishTime(v) {
+  return new Date(/(Z|[+-]\d{2}:\d{2})$/.test(v) ? v : v + '+09:00').getTime();
+}
+
 async function publicSchedule(env) {
   const now = Date.now();
   const list = (await load(env))
-    .filter(e => !e.publishAt || new Date(e.publishAt).getTime() <= now)
+    .filter(e => !e.publishAt || publishTime(e.publishAt) <= now)
     .map(({ publishAt, ...rest }) => rest);
   return json(list, 200, {
     'access-control-allow-origin': '*',
@@ -230,7 +236,7 @@ async function saveNews(env, list) {
 async function publicNews(env) {
   const now = Date.now();
   const list = (await loadNews(env))
-    .filter(e => !e.publishAt || new Date(e.publishAt).getTime() <= now)
+    .filter(e => !e.publishAt || publishTime(e.publishAt) <= now)
     .map(({ publishAt, ...rest }) => rest);
   return json(list, 200, {
     'access-control-allow-origin': '*',
@@ -1053,7 +1059,7 @@ async function refresh(){
   fillDatalists();
   const now = Date.now(); const today = new Date().toISOString().slice(0,10);
   $('list').innerHTML = entries.map(e=>{
-    const waiting = e.publishAt && new Date(e.publishAt).getTime() > now;
+    const waiting = e.publishAt && new Date(e.publishAt+'+09:00').getTime() > now; /* 日本時間 */
     const past = e.date < today;
     const fee = (e.tickets||[]).map(t=>t.name+'¥'+t.price).join('/');
     return '<div class="item">'
@@ -1180,7 +1186,7 @@ async function refreshNews(){
   newsEntries = await api('/api/news');
   const now = Date.now();
   $('nList').innerHTML = newsEntries.map(e=>{
-    const waiting = e.publishAt && new Date(e.publishAt).getTime() > now;
+    const waiting = e.publishAt && new Date(e.publishAt+'+09:00').getTime() > now; /* 日本時間 */
     return '<div class="item">'
       + '<span class="d">'+e.date.replaceAll('-','.')+'</span>'
       + '<span class="badge line">'+esc(e.category)+'</span>'

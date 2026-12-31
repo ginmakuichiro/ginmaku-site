@@ -11,5 +11,17 @@
   "kv_namespaces": [
     { "binding": "DATA", "id": "a92bec0b73ec44e2ab0e5a5794cf2420" }
   ],
+  // schedule.js / mcp-auth.js を参照
+  "durable_objects": {
+    "bindings": [
+      { "name": "SCHEDULE_STORE", "class_name": "ScheduleStore" },
+      { "name": "MCP_STORE", "class_name": "McpStore" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["ScheduleStore", "McpStore"] }
+  ],
+  // Claude 連携で取り込む画像の縮小（無料枠: 月5,000枚）
+  "images": { "binding": "IMAGES" },
   "observability": { "enabled": true }
 }

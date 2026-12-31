@@ -6,9 +6,19 @@
  *
  * Secrets: ADMIN_PASSWORD（ログイン用）, SESSION_SECRET（Cookie署名用）
  * KV: DATA（key "schedule" に全公演の配列を保存）
+ *
+ * - /mcp, /oauth/*                … Claude 連携（mcp.js / mcp-auth.js）。Secret: MCP_USERS
+ * - schedule.js … 公演データの読み書き ／ images.js … 画像の保存と取り込み（どちらも管理画面と共通）
  */
 
 import EDITOR_HTML from './backstage-editor.html';
+import { buildEntry, isPublished, loadSchedule, removeEntry, saveEntry } from './schedule.js';
+import { IMG_MAX_BYTES, putImage } from './images.js';
+import { handleMcp, handlesMcp } from './mcp.js';
+import { mcpStore } from './mcp-auth.js';
+
+export { ScheduleStore } from './schedule.js';
+export { McpStore } from './mcp-auth.js';
 
 const COOKIE = 'gnk_session';
 const SESSION_DAYS = 60;
@@ -18,6 +28,7 @@ export default {
     const url = new URL(req.url);
     const p = url.pathname;
 
+    if (handlesMcp(p)) return handleMcp(req, env, url);
     if (p === '/data/schedule.json') return publicSchedule(env);
     if (p === '/data/news.json') return publicNews(env);
     if (p === '/data/backstage/scenario.json') return publicBackstage(env, url);
@@ -78,7 +89,7 @@ export default {
     if (p === '/api/login' && req.method === 'POST') return login(req, env);
     if (p.startsWith('/api/')) {
       if (!(await authed(req, env))) return json({ error: 'unauthorized' }, 401);
-      if (p === '/api/schedule' && req.method === 'GET') return json(await load(env));
+      if (p === '/api/schedule' && req.method === 'GET') return json(await loadSchedule(env));
       if (p === '/api/schedule' && req.method === 'POST') return upsert(req, env, null);
       if (p === '/api/parse' && req.method === 'POST') return aiParse(req, env);
       if (p === '/api/count/reset' && req.method === 'POST') {
@@ -128,7 +139,8 @@ export default {
       if (mi && req.method === 'DELETE') { await env.DATA.delete(mi[1]); return json({ ok: true }); }
       const m = p.match(/^\/api\/schedule\/([\w-]+)$/);
       if (m && req.method === 'PUT') return upsert(req, env, m[1]);
-      if (m && req.method === 'DELETE') return remove(env, m[1]);
+      if (m && req.method === 'DELETE') return json(await removeEntry(env, m[1]));
+      if (p === '/api/mcp/log' && req.method === 'GET') return json({ log: await mcpStore(env).recentLog() });
       if (p === '/api/backstage/draft' && req.method === 'GET') {
         const d = (await env.DATA.get('bs_draft')) || (await env.DATA.get('bs_published'));
         if (!d) return json({ error: 'empty' }, 404);
@@ -164,24 +176,9 @@ export default {
 
 /* ---------- data ---------- */
 
-async function load(env) {
-  return JSON.parse((await env.DATA.get('schedule')) || '[]');
-}
-async function save(env, list) {
-  list.sort((a, b) => (a.date < b.date ? -1 : 1));
-  await env.DATA.put('schedule', JSON.stringify(list));
-}
-
-// 公開日時は「2027-01-01T20:00」の形（時差なし）で保存されている。Worker の時計は UTC なので、
-// そのまま読むと9時間遅れる。日本時間として解釈する
-function publishTime(v) {
-  return new Date(/(Z|[+-]\d{2}:\d{2})$/.test(v) ? v : v + '+09:00').getTime();
-}
-
 async function publicSchedule(env) {
-  const now = Date.now();
-  const list = (await load(env))
-    .filter(e => !e.publishAt || publishTime(e.publishAt) <= now)
+  const list = JSON.parse((await env.DATA.get('schedule')) || '[]')
+    .filter(e => isPublished(e))
     .map(({ publishAt, ...rest }) => rest);
   return json(list, 200, {
     'access-control-allow-origin': '*',
@@ -226,52 +223,12 @@ async function saveBackstageDraft(req, env) {
   return json({ ok: true, rev });
 }
 
-const TYPES = ['band', 'band_support', 'solo_acoustic', 'solo', 'other'];
-
 async function upsert(req, env, id) {
   const b = await req.json();
   if (!b.date || !b.title || !b.venue) return json({ error: 'date/title/venue は必須です' }, 400);
-  const links = cleanLinks(b);
-  const entry = {
-    id: id || crypto.randomUUID().slice(0, 8),
-    date: b.date, title: b.title, venue: b.venue,
-    type: TYPES.includes(b.type) ? b.type : 'band',
-    typeLabel: b.type === 'other' ? String(b.typeLabel || '').trim() : '',
-    open: b.open || '', start: b.start || '',
-    tickets: Array.isArray(b.tickets)
-      ? b.tickets.map(t => ({ name: String(t.name || '').trim(), price: String(t.price || '').replace(/[^0-9]/g, '') }))
-                 .filter(t => t.name && t.price)
-      : [],
-    drink: String(b.drink || '').trim(),
-    pref: String(b.pref || '').trim(),
-    lineup: String(b.lineup || '').trim(),
-    reserve: !!b.reserve,
-    note: b.note || '',
-    links, link: links[0] ? links[0].url : '',   // link は旧形式（1件だけ）の名残。先頭のURLを入れておく
-    images: Array.isArray(b.images)
-      ? b.images.filter(s => typeof s === 'string' && /^img_[\w-]+$/.test(s)).slice(0, 4)
-      : [],
-    publishAt: b.publishAt || ''
-  };
-  const list = await load(env);
-  const i = list.findIndex(e => e.id === entry.id);
-  if (i >= 0) {
-    // 編集で外された画像は削除
-    for (const old of (list[i].images || [])) {
-      if (!entry.images.includes(old)) await env.DATA.delete(old);
-    }
-    list[i] = entry;
-  } else list.push(entry);
-  await save(env, list);
+  const entry = buildEntry(b, id);
+  await saveEntry(env, entry);
   return json(entry);
-}
-
-async function remove(env, id) {
-  const list = await load(env);
-  const target = list.find(e => e.id === id);
-  for (const img of (target?.images || [])) await env.DATA.delete(img);
-  await save(env, list.filter(e => e.id !== id));
-  return json({ ok: true });
 }
 
 /* ---------- news ---------- */
@@ -285,23 +242,13 @@ async function saveNews(env, list) {
 }
 
 async function publicNews(env) {
-  const now = Date.now();
   const list = (await loadNews(env))
-    .filter(e => !e.publishAt || publishTime(e.publishAt) <= now)
+    .filter(e => isPublished(e))
     .map(({ publishAt, ...rest }) => rest);
   return json(list, 200, {
     'access-control-allow-origin': '*',
     'cache-control': 'public, max-age=60'
   });
-}
-
-/** チケットリンク [{label, url}]。旧形式の link（URL 1件）だけが来た場合も受け付ける */
-function cleanLinks(b) {
-  const src = Array.isArray(b.links) ? b.links : (b.link ? [{ label: '', url: b.link }] : []);
-  return src
-    .map(l => ({ label: String((l && l.label) || '').trim().slice(0, 40), url: String((l && l.url) || '').trim() }))
-    .filter(l => /^https?:\/\//i.test(l.url))
-    .slice(0, 10);
 }
 
 async function upsertNews(req, env, id) {
@@ -333,16 +280,12 @@ async function upsertNews(req, env, id) {
 
 /* ---------- 画像 ---------- */
 
-const IMG_MAX_BYTES = 2_500_000; // クライアント側で縮小済みの想定。サーバー側ガード
-
 async function uploadImage(req, env) {
   const mime = req.headers.get('content-type') || 'image/jpeg';
   if (!/^image\//.test(mime)) return json({ error: '画像ファイルを送ってください' }, 400);
   const buf = await req.arrayBuffer();
   if (buf.byteLength > IMG_MAX_BYTES) return json({ error: '画像が大きすぎます（2.5MBまで）' }, 413);
-  const id = 'img_' + crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-  await env.DATA.put(id, buf, { metadata: { mime } });
-  return json({ id });
+  return json({ id: await putImage(env, buf, { mime }) });
 }
 
 async function serveImage(env, key) {

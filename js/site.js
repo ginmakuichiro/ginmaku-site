@@ -10,7 +10,7 @@ const TYPE_LABELS = {band:"バンド（フルメンバー）", band_support:"バ
 function isBandType(t){ return t === "band" || t === "band_support"; }
 function typeLabelOf(e){ return e.type === "other" ? (e.typeLabel || "出演") : (TYPE_LABELS[e.type] || "バンド"); }
 function tagHtml(e){
-  return `<span class="tag ${isBandType(e.type) ? "tag-band" : "tag-solo"}">${typeLabelOf(e)}</span>`;
+  return `<span class="tag ${isBandType(e.type) ? "tag-band" : "tag-solo"}">${escHtml(typeLabelOf(e))}</span>`;
 }
 function prefTag(e){
   return e.pref ? `<span class="tag tag-pref">${escHtml(e.pref)}</span>` : "";
@@ -30,7 +30,7 @@ function detailsHtml(e){
   if(fee) parts.push(fee);
   if(e.drink) parts.push(e.drink);
   if(e.note) parts.push(String(e.note).split("\n").join("　／　"));
-  return parts.length ? `<div class="detail">${parts.join("　｜　")}</div>` : "";
+  return parts.length ? `<div class="detail">${escHtml(parts.join("　｜　"))}</div>` : "";
 }
 
 function eventUrl(e){ return e.id ? `/event?id=${e.id}` : ""; }
@@ -38,7 +38,7 @@ function eventUrl(e){ return e.id ? `/event?id=${e.id}` : ""; }
 function schedItemHtml(e, extraClass=""){
   const d = parseDate(e.date);
   const url = eventUrl(e);
-  const title = url ? `<a class="title-link" href="${url}">${e.title}</a>` : e.title;
+  const title = url ? `<a class="title-link" href="${url}">${escHtml(e.title)}</a>` : escHtml(e.title);
   return `<li class="sched-item ${extraClass}">
     <div class="s-date">
       <span class="d">${d.getMonth()+1}.${d.getDate()}</span>
@@ -47,7 +47,7 @@ function schedItemHtml(e, extraClass=""){
     </div>
     <div class="s-main">
       <div class="title">${title}　${tagHtml(e)}${prefTag(e)}</div>
-      <div class="venue">${e.venue}</div>
+      <div class="venue">${escHtml(e.venue)}</div>
       ${detailsHtml(e)}
     </div>
     <div class="s-link">${url ? `<a href="${url}">詳細</a>` : ""}</div>

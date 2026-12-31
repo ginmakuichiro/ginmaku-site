@@ -168,7 +168,7 @@
   © 2026 銀幕一楼とTIMECAFE
 </footer>
 
-<script src="/js/site.js?v=4"></script>
+<script src="/js/site.js?v=5"></script>
 <script>
 function renderTop(data){
   const today = new Date(); today.setHours(0,0,0,0);
@@ -187,8 +187,8 @@ function renderTop(data){
         </div>
         <div class="ticket-body">
           <div>${tagHtml(e)}</div>
-          <p class="ticket-title serif">${e.title}</p>
-          <p class="ticket-meta"><span>会場　<b>${e.venue}</b></span></p>
+          <p class="ticket-title serif">${escHtml(e.title)}</p>
+          <p class="ticket-meta"><span>会場　<b>${escHtml(e.venue)}</b></span></p>
           ${detailsHtml(e)}
         </div>
       </div></a>`;

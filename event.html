@@ -75,7 +75,7 @@
   © 2026 銀幕一楼とTIMECAFE
 </footer>
 
-<script src="/js/site.js?v=4"></script>
+<script src="/js/site.js?v=5"></script>
 <script>
 function esc(s){ return String(s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 
@@ -110,7 +110,7 @@ function esc(s){ return String(s).replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;"
         <dl>
           <div class="et-row"><dt>出演形態</dt><dd>${tagHtml(e)}</dd></div>
           <div class="et-row"><dt>会場</dt><dd>${esc(e.venue)}${e.pref ? `　<span class="tag tag-pref">${esc(e.pref)}</span>` : ""}</dd></div>
-          ${e.open || e.start ? `<div class="et-row"><dt>時間</dt><dd>${[e.open?`OPEN ${e.open}`:"",e.start?`START ${e.start}`:""].filter(Boolean).join(" ／ ")}</dd></div>` : ""}
+          ${e.open || e.start ? `<div class="et-row"><dt>時間</dt><dd>${esc([e.open?`OPEN ${e.open}`:"",e.start?`START ${e.start}`:""].filter(Boolean).join(" ／ "))}</dd></div>` : ""}
           ${tickets.length ? `<div class="et-row"><dt>チケット</dt><dd><ul class="et-tickets">${tickets.map(t=>`<li><span>${esc(t.name)}</span><span class="price">¥${Number(t.price).toLocaleString()}</span></li>`).join("")}</ul></dd></div>` : ""}
           ${e.drink ? `<div class="et-row"><dt>ドリンク</dt><dd>${esc(e.drink)}</dd></div>` : ""}
           ${e.lineup ? `<div class="et-row"><dt>出演</dt><dd class="et-note">${esc(e.lineup)}</dd></div>` : ""}

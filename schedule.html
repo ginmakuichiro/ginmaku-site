@@ -78,7 +78,7 @@
   © 2026 銀幕一楼とTIMECAFE
 </footer>
 
-<script src="/js/site.js?v=4"></script>
+<script src="/js/site.js?v=5"></script>
 <script>
 let calYear, calMonth, scheduleData = [], prefFilter = "";
 
@@ -124,8 +124,8 @@ function calEventHtml(e, today){
   const cls = (isBandType(e.type) ? "band" : "solo") + (parseDate(e.date) < today ? " done" : "");
   const url = eventUrl(e);
   return url
-    ? `<a class="cal-ev ${cls}" href="${url}" title="${e.title}／${e.venue}">${e.title}</a>`
-    : `<span class="cal-ev ${cls}" title="${e.title}／${e.venue}">${e.title}</span>`;
+    ? `<a class="cal-ev ${cls}" href="${url}" title="${escHtml(e.title)}／${escHtml(e.venue)}">${escHtml(e.title)}</a>`
+    : `<span class="cal-ev ${cls}" title="${escHtml(e.title)}／${escHtml(e.venue)}">${escHtml(e.title)}</span>`;
 }
 
 function renderCalendar(){

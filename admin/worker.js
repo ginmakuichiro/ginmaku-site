@@ -126,7 +126,10 @@ export default {
       }
       // 期間限定フラグの設定
       if (p === '/api/backstage/periods' && req.method === 'GET') {
-        return json({ periods: await loadPeriods(env), today: todayJST(), now: nowJST(), previewKey: await previewKey(env) });
+        return json({
+          periods: await loadPeriods(env), today: todayJST(), now: nowJST(), previewKey: await previewKey(env),
+          rev: (await env.DATA.get(PERIODS_REV_KEY)) || '',
+        });
       }
       if (p === '/api/backstage/periods' && req.method === 'PUT') return savePeriods(req, env);
       // 写真アルバムの設定
@@ -449,12 +452,23 @@ async function activePeriodFlags(env, at = nowJST()) {
     .map(p => ({ flag: p.flag, confetti: p.confetti }));
 }
 
+// 期間限定フラグの版。下書き（bs_draft_rev）と同じ考え方で、保存のたびに変わる。
+// 一覧は丸ごと上書きで保存するので、古い一覧を持ったままの画面から保存されると、
+// あとから足した期間（解禁の予約など）が黙って消える。版が合わない保存は 409 で止める。
+const PERIODS_REV_KEY = 'backstage:periods_rev';
+
 async function savePeriods(req, env) {
   const b = await req.json().catch(() => null);
   if (!b || !Array.isArray(b.periods)) return json({ error: 'bad body' }, 400);
+  const current = (await env.DATA.get(PERIODS_REV_KEY)) || '';
+  if (current && (b.base || '') !== current) {
+    return json({ error: 'ほかで更新されています。ページを読み込み直してください', conflict: true }, 409);
+  }
   const clean = b.periods.slice(0, PERIODS_MAX).map(cleanPeriod).filter(p => p.flag);
+  const rev = Date.now().toString(36) + '-' + crypto.randomUUID().slice(0, 6);
   await env.DATA.put(PERIODS_KEY, JSON.stringify(clean));
-  return json({ periods: clean, today: todayJST(), now: nowJST() });
+  await env.DATA.put(PERIODS_REV_KEY, rev);
+  return json({ periods: clean, today: todayJST(), now: nowJST(), rev });
 }
 
 /* ---------- 楽屋の写真アルバム ---------- */

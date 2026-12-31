@@ -23,9 +23,18 @@ export default {
     if (p === '/data/backstage/scenario.json') return publicBackstage(env, url);
     // 期間限定フラグ。公開するのは「いま有効なフラグ名」だけで、予定やメモは出さない
     // （解禁前の告知を登録しても外から読めないようにするため）
+    // ?at=YYYY-MM-DDTHH:MM&k=合言葉 を付けると「その日時になったつもり」の答えを返す（管理画面のプレビュー用）。
+    // 合言葉が合わなければ at は無視して、いまの状態を返す（先の予定を外から探れないようにする）
     if (p === '/data/backstage/periods.json') {
-      return json({ flags: await activePeriodFlags(env) }, 200,
-        { 'access-control-allow-origin': '*', 'cache-control': 'no-cache' });
+      const head = { 'access-control-allow-origin': '*', 'cache-control': 'no-cache' };
+      const want = url.searchParams.get('at') || '';
+      if (AT_RE.test(want)) {
+        const key = await env.DATA.get(PREVIEW_KEY);
+        if (key && url.searchParams.get('k') === key) {
+          return json({ flags: await activePeriodFlags(env, want), preview: want }, 200, head);
+        }
+      }
+      return json({ flags: await activePeriodFlags(env) }, 200, head);
     }
     // 写真アルバムの設定（枚数・キャプション・解放条件・画像）。ゲームから読む
     if (p === '/data/backstage/photos.json') {
@@ -54,6 +63,18 @@ export default {
       if (req.method === 'POST') return postScore(req, env, cors);
       return json({ error: 'method not allowed' }, 405, cors);
     }
+    // 開運小道具ゲームのランキング（1分・3分の2本。ログイン不要）
+    if (p === '/api/backstage/kodogu') {
+      const cors = {
+        'access-control-allow-origin': '*',
+        'access-control-allow-methods': 'GET,POST,OPTIONS',
+        'access-control-allow-headers': 'content-type',
+      };
+      if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+      if (req.method === 'GET') return json(await loadKodogu(env), 200, cors);
+      if (req.method === 'POST') return postKodogu(req, env, cors);
+      return json({ error: 'method not allowed' }, 405, cors);
+    }
     if (p === '/api/login' && req.method === 'POST') return login(req, env);
     if (p.startsWith('/api/')) {
       if (!(await authed(req, env))) return json({ error: 'unauthorized' }, 401);
@@ -68,10 +89,22 @@ export default {
       }
       // ランキングの管理（荒らされた記録を消す・全消し）
       if (p === '/api/backstage/scores/admin' && req.method === 'GET') {
+        const board = url.searchParams.get('board') || 'galaxy';
+        if (KODOGU_BOARDS[board]) return json({ scores: await loadBoard(env, KODOGU_BOARDS[board]) });
         return json({ scores: await loadScores(env) });
       }
       if (p === '/api/backstage/scores/admin' && req.method === 'DELETE') {
         const b = await req.json().catch(() => ({}));
+        const kkey = KODOGU_BOARDS[url.searchParams.get('board') || 'galaxy'];
+        if (kkey) {
+          if (b.all) { await env.DATA.delete(kkey); return json({ scores: [] }); }
+          const kl = await loadBoard(env, kkey);
+          const ki = parseInt(b.index, 10);
+          if (!(ki >= 0 && ki < kl.length)) return json({ error: 'bad index' }, 400);
+          kl.splice(ki, 1);
+          await env.DATA.put(kkey, JSON.stringify(kl));
+          return json({ scores: kl });
+        }
         if (b.all) { await env.DATA.delete(SCORES_KEY); return json({ scores: [] }); }
         const i = parseInt(b.index, 10);
         const list = await loadScores(env);
@@ -82,7 +115,7 @@ export default {
       }
       // 期間限定フラグの設定
       if (p === '/api/backstage/periods' && req.method === 'GET') {
-        return json({ periods: await loadPeriods(env), today: todayJST() });
+        return json({ periods: await loadPeriods(env), today: todayJST(), now: nowJST(), previewKey: await previewKey(env) });
       }
       if (p === '/api/backstage/periods' && req.method === 'PUT') return savePeriods(req, env);
       // 写真アルバムの設定
@@ -99,7 +132,11 @@ export default {
       if (p === '/api/backstage/draft' && req.method === 'GET') {
         const d = (await env.DATA.get('bs_draft')) || (await env.DATA.get('bs_published'));
         if (!d) return json({ error: 'empty' }, 404);
-        return new Response(d, { headers: { 'content-type': 'application/json; charset=utf-8' } });
+        // x-bs-rev: この下書きの版。保存のとき送り返してもらい、ほかで更新されていないか確かめる
+        return new Response(d, { headers: {
+          'content-type': 'application/json; charset=utf-8',
+          'x-bs-rev': (await env.DATA.get(DRAFT_REV_KEY)) || '',
+        } });
       }
       if (p === '/api/backstage/draft' && req.method === 'PUT') return saveBackstageDraft(req, env);
       if (p === '/api/backstage/publish' && req.method === 'POST') {
@@ -168,11 +205,25 @@ async function publicBackstage(env, url) {
   });
 }
 
+// 下書きの版（bs_draft_rev）。保存のたびに変わる。
+// 編集画面は読み込んだときの版を x-bs-base で送り返す。いまの版と違えば、その画面を開いたあとに
+// ほかの人（または別のタブ・保守作業）が下書きを更新している。そのまま保存すると相手の変更を
+// 丸ごと消してしまうので、409 で止める。版を知らない古い編集画面からの保存も同じ扱い。
+// メッセージは古い編集画面が「保存に失敗しました: 」に続けて先頭100文字だけ出すので、短く書く。
+const DRAFT_REV_KEY = 'bs_draft_rev';
+
 async function saveBackstageDraft(req, env) {
   const b = await req.json().catch(() => null);
   if (!b || !b.layout || !b.npcs || !b.objects) return json({ error: 'シナリオ形式が不正です' }, 400);
+  const current = (await env.DATA.get(DRAFT_REV_KEY)) || '';
+  const base = req.headers.get('x-bs-base') || '';
+  if (current && base !== current) {
+    return json({ error: 'ほかで更新されています。「バックアップ書き出し」で控えを取り、ページを読み込み直してください', conflict: true }, 409);
+  }
+  const rev = Date.now().toString(36) + '-' + crypto.randomUUID().slice(0, 6);
   await env.DATA.put('bs_draft', JSON.stringify(b));
-  return json({ ok: true });
+  await env.DATA.put(DRAFT_REV_KEY, rev);
+  return json({ ok: true, rev });
 }
 
 const TYPES = ['band', 'band_support', 'solo_acoustic', 'solo', 'other'];
@@ -388,12 +439,20 @@ async function hmac(env, data) {
 const PERIODS_KEY = 'backstage:periods';
 const PERIODS_MAX = 20;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const AT_RE = /^\d{4}-\d{2}-\d{2}T([01]\d|2[0-3]):[0-5]\d$/;
+const PREVIEW_KEY = 'backstage:preview_key';
 
-// 日付の境目は日本時間で切る（お客さんもメンバーも日本にいる前提）
+// 日付と時刻の境目は日本時間で切る（お客さんもメンバーも日本にいる前提）
+// nowJST は 'YYYY-MM-DDTHH:MM'。この形どうしは文字列のまま大小を比べられる
+function nowJST() {
+  return new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 16);
+}
 function todayJST() {
-  return new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+  return nowJST().slice(0, 10);
 }
 
+// 開始・終了には時刻も付けられる（例: 元日の正午に解禁）。時刻は日付があるときだけ意味を持つ
 function cleanPeriod(p) {
   const flag = String((p && p.flag) || '').trim().replace(/[^A-Za-z0-9_]/g, '').slice(0, 40);
   const from = DATE_RE.test(String(p && p.from)) ? String(p.from) : '';
@@ -402,8 +461,33 @@ function cleanPeriod(p) {
     flag,
     label: String((p && p.label) || '').slice(0, 60),
     from, to,
+    fromTime: from && TIME_RE.test(String(p && p.fromTime)) ? String(p.fromTime) : '',
+    toTime: to && TIME_RE.test(String(p && p.toTime)) ? String(p.toTime) : '',
     confetti: !!(p && p.confetti),
   };
+}
+
+// at（'YYYY-MM-DDTHH:MM'・日本時間）の時点で期間内か。
+// ・開始: 時刻なしはその日の 0:00 から。時刻ありはその時刻から
+// ・終了: 時刻なしはその日の終わりまで（当日を含む）。時刻ありはその時刻になった瞬間に終わる
+function periodActive(p, at) {
+  if (!p.flag) return false;
+  if (p.from && at < `${p.from}T${p.fromTime || '00:00'}`) return false;
+  if (p.to) {
+    if (p.toTime) { if (at >= `${p.to}T${p.toTime}`) return false; }
+    else if (at.slice(0, 10) > p.to) return false;
+  }
+  return true;
+}
+
+// プレビュー用の合言葉。ログインした管理画面にだけ渡す。無ければその場で作って覚えておく
+async function previewKey(env) {
+  let k = await env.DATA.get(PREVIEW_KEY);
+  if (!k) {
+    k = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+    await env.DATA.put(PREVIEW_KEY, k);
+  }
+  return k;
 }
 
 async function loadPeriods(env) {
@@ -415,11 +499,10 @@ async function loadPeriods(env) {
   }
 }
 
-// 公開用：今日が期間内のものだけ。メモ（label）や日付は含めない
-async function activePeriodFlags(env) {
-  const today = todayJST();
+// 公開用：その時点で期間内のものだけ。メモ（label）や日付は含めない
+async function activePeriodFlags(env, at = nowJST()) {
   return (await loadPeriods(env))
-    .filter(p => p.flag && (!p.from || p.from <= today) && (!p.to || today <= p.to))
+    .filter(p => periodActive(p, at))
     .map(p => ({ flag: p.flag, confetti: p.confetti }));
 }
 
@@ -428,7 +511,7 @@ async function savePeriods(req, env) {
   if (!b || !Array.isArray(b.periods)) return json({ error: 'bad body' }, 400);
   const clean = b.periods.slice(0, PERIODS_MAX).map(cleanPeriod).filter(p => p.flag);
   await env.DATA.put(PERIODS_KEY, JSON.stringify(clean));
-  return json({ periods: clean, today: todayJST() });
+  return json({ periods: clean, today: todayJST(), now: nowJST() });
 }
 
 /* ---------- 楽屋の写真アルバム ---------- */
@@ -533,6 +616,50 @@ async function postScore(req, env, cors) {
 
   // 今回の記録が何位に入ったか（圏外なら -1）
   const rank = kept.findIndex(e => e.name === name && e.score === score);
+  return json({ scores: kept, rank }, 200, cors);
+}
+
+/* ---------- 開運小道具ゲームのランキング ---------- */
+
+const KODOGU_BOARDS = { kodogu60: 'backstage:kodogu60', kodogu180: 'backstage:kodogu180' };
+const KODOGU_LIMIT = { 60: 100000, 180: 400000 };   // 1分で取れるのは多くて2〜3万点。桁違いの申告は受け付けない
+
+async function loadBoard(env, key) {
+  try {
+    const v = JSON.parse((await env.DATA.get(key)) || '[]');
+    if (Array.isArray(v)) return v.filter(e => e && typeof e.name === 'string' && Number.isFinite(e.score)).slice(0, SCORE_MAX_ENTRIES);
+  } catch (e) { /* 壊れていたら空から */ }
+  return [];
+}
+
+async function loadKodogu(env) {
+  const [a, b] = await Promise.all([loadBoard(env, KODOGU_BOARDS.kodogu60), loadBoard(env, KODOGU_BOARDS.kodogu180)]);
+  return { 60: a, 180: b };
+}
+
+async function postKodogu(req, env, cors) {
+  const ip = req.headers.get('cf-connecting-ip') || '';
+  if (ip) {
+    const rl = `kg_rl:${ip}`;
+    const n = parseInt((await env.DATA.get(rl)) || '0', 10) + 1;
+    if (n > SCORE_PER_MIN) return json({ error: 'too many requests' }, 429, cors);
+    await env.DATA.put(rl, String(n), { expirationTtl: 60 });
+  }
+  const b = (await req.json().catch(() => null)) || {};
+  const mode = Number(b.mode), score = Math.floor(Number(b.score));
+  if (!Object.hasOwn(KODOGU_LIMIT, mode)) return json({ error: 'bad mode' }, 400, cors);
+  if (!Number.isFinite(score) || score <= 0 || score > KODOGU_LIMIT[mode]) return json({ error: 'bad score' }, 400, cors);
+  // 名前は8文字まで。制御文字や見えない文字は落とす
+  const name = [...String(b.name ?? '').replace(/[\p{C}\p{Zl}\p{Zp}]/gu, '').trim()].slice(0, 8).join('') || '名無し';
+
+  const key = KODOGU_BOARDS['kodogu' + mode];
+  const list = await loadBoard(env, key);
+  const entry = { name, score, at: todayJST() };
+  list.push(entry);
+  list.sort((x, y) => y.score - x.score);   // 同点は先に出した人が上
+  const kept = list.slice(0, SCORE_MAX_ENTRIES);
+  const rank = kept.indexOf(entry);
+  if (rank >= 0) await env.DATA.put(key, JSON.stringify(kept));
   return json({ scores: kept, rank }, 200, cors);
 }
 

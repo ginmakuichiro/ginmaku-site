@@ -26,7 +26,7 @@ function cameraPos() {
 // ---- アセット読み込み ----
 // ASSET_VER: ドット絵を差し替えたら日付を更新する（ブラウザキャッシュ対策）
 const ASSET_VER = '20260920';
-const ROOM_IMGS = ['tile_floor','tile_wall','door','sofa','tv','arcade','fridge','mirror','rack','poster_a','poster_b','setlist','table','amp','rug','desk','laptop','photobook','banner_soldout','carpet_red'];
+const ROOM_IMGS = ['tile_floor','tile_wall','door','sofa','tv','arcade','fridge','mirror','rack','poster_a','poster_b','setlist','table','amp','rug','desk','laptop','photobook','banner_soldout','carpet_red','kodogubako','kadomatsu','kagamimochi'];
 const MEMBER_IMGS = ['ginmaku','kenta','takashi','ayako','saeko','you'];
 const img = {};
 let loaded = 0, total = ROOM_IMGS.length + MEMBER_IMGS.length;
@@ -43,6 +43,20 @@ function load(name, src) {
 const usable = name => !!(img[name] && img[name].naturalWidth);
 ROOM_IMGS.forEach(n => load(n, `assets/room/${n}.png`));
 MEMBER_IMGS.forEach(n => load(n, `assets/member/${n}.png`));
+
+// ---- プレビュー用の時計 ----
+// 管理画面の「日時を指定してプレビュー」から ?at=2027-01-01T12:00&k=… 付きで開くと、
+// その日時になったつもりで動く（期間限定フラグ・会話の表示期間・時間帯・ライブまでの日数）。
+// 期間限定フラグは解禁前の予定を含むので、サーバーが合言葉 k を確かめたときだけ先の状態を返す。
+// それ以外はこのブラウザの中だけの話（PCの時計を変えるのと同じ）なので、合言葉なしでも切り替える。
+const QS = new URLSearchParams(location.search);
+const PREVIEW_AT = (() => {
+  const a = QS.get('at') || '';
+  // 形が合っていても「13月」のような日付は弾く（時計が壊れた値になるため）
+  return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(a) && !isNaN(new Date(a)) ? a : '';
+})();
+const clockNow = () => (PREVIEW_AT ? new Date(PREVIEW_AT) : new Date());
+let previewConfirmed = false;   // サーバーが期間限定フラグもその日時で答えてくれた
 
 // ---- シナリオ読み込み ----
 // 優先順: ?draft=1 → 管理画面の下書き(KV) / 通常 → KV公開版 → 同梱scenario.json
@@ -74,7 +88,7 @@ let upcomingLives = null; // null=取得中/失敗, []=公演なし
 fetch(SCHEDULE_URL)
   .then(r => r.json())
   .then(list => {
-    const now = new Date();
+    const now = clockNow();
     const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
     upcomingLives = list
       .filter(s => s.date >= today)
@@ -217,7 +231,7 @@ function applyLayout() {
 const flags = {};            // シナリオのフラグ
 // 時間帯フラグ（表示条件に使える）: time_morning 5-10時 / time_day 11-17時 / time_evening 18-22時 / time_night 23-4時
 {
-  const h = new Date().getHours();
+  const h = clockNow().getHours();
   if (h >= 5 && h <= 10) flags.time_morning = true;
   else if (h >= 11 && h <= 17) flags.time_day = true;
   else if (h >= 18 && h <= 22) flags.time_evening = true;
@@ -235,9 +249,11 @@ let confettiOnStart = false;   // 有効な期間のどれかに「冒頭に紙�
   const finish = () => { clearTimeout(timer); periodsLoaded = true; };
   // 取得に手間取っても楽屋に入れなくなるのは本末転倒なので、4秒で見切る
   const timer = setTimeout(() => { if (ac) ac.abort(); periodsLoaded = true; }, 4000);
-  fetch(PERIODS_API, { cache: 'no-store', signal: ac ? ac.signal : undefined })
+  const q = PREVIEW_AT ? `?at=${encodeURIComponent(PREVIEW_AT)}&k=${encodeURIComponent(QS.get('k') || '')}` : '';
+  fetch(PERIODS_API + q, { cache: 'no-store', signal: ac ? ac.signal : undefined })
     .then(r => (r.ok ? r.json() : null))
     .then(d => {
+      if (PREVIEW_AT && d && d.preview === PREVIEW_AT) previewConfirmed = true;
       for (const pf of (d && d.flags) || []) {
         if (!pf || !pf.flag) continue;
         flags[pf.flag] = true;
@@ -312,7 +328,7 @@ function checkCond(cond) {
 // from だけ→その日以降ずっと / until だけ→その日まで / 両方同じ日→その日だけ
 function inDateRange(t) {
   if (!t.from && !t.until) return true;
-  const now = new Date();
+  const now = clockNow();
   const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   if (t.from && today < t.from) return false;
   if (t.until && today > t.until) return false;
@@ -356,6 +372,11 @@ function eventOf(src) {
 function runEvent(ev) {
   if (!ev) return false;
   if (ev.type === 'game') {
+    if (ev.id === 'kodogu') {
+      if (!window.Kodogu) return false;
+      startKodogu();
+      return true;
+    }
     if (!window.Shooter) return false;
     startMinigame();
     return true;
@@ -420,6 +441,13 @@ function startMinigame() {
   });
 }
 
+// ---- 開運小道具ゲーム（小道具箱）----
+function startKodogu() {
+  for (const k in keys) keys[k] = false;
+  earn('played_kodogu');
+  Kodogu.start(() => { for (const k in keys) keys[k] = false; });
+}
+
 // ---- 写真ビューア（ノートパソコン）----
 const HINT_PHOTO = '<b>←→</b> で写真を送る、<b>Z</b> か <b>スペース</b> で閉じる';
 
@@ -459,6 +487,7 @@ function action() {
   if (!introDone) return; // 導入演出中は話しかけられない（移動と同じ扱い）
   if (window.Shooter && Shooter.active) { Shooter.press(); return; }
   if (window.Photos && Photos.active) { Photos.press(); return; }
+  if (window.Kodogu && Kodogu.active) return;
   if (!scenario) return;
   if (dialog.active) {
     if (dialog.phase === 'choice') {
@@ -764,6 +793,18 @@ function drawDialog() {
 }
 
 function drawBadge() {
+  if (PREVIEW_AT) {
+    // 日時プレビュー中は、いつの状態を見ているのかを出す
+    const [, mo, d, hm] = PREVIEW_AT.match(/^\d{4}-(\d{2})-(\d{2})T(\d{2}:\d{2})$/);
+    const label = previewConfirmed ? `${+mo}/${+d} ${hm} の表示` : 'プレビューできません';
+    ctx.font = '7px sans-serif';
+    const w = Math.ceil(ctx.measureText(label).width) + 8;
+    // 左上はドアや壁ぎわの家具（確かめたい物が多い）に被るので、左下に置く
+    ctx.fillStyle = previewConfirmed ? 'rgba(36,99,160,0.92)' : 'rgba(90,90,90,0.92)';
+    ctx.fillRect(2, VH - 12, w, 10);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(label, 6, VH - 4);
+  }
   if (!usingDraft) return;
   ctx.fillStyle = 'rgba(192,57,43,0.9)';
   ctx.fillRect(VW - 58, 2, 56, 10);
@@ -789,6 +830,8 @@ function frame() {
     ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, VW, VH);
     Photos.step(keys, ctx);
+  } else if (window.Kodogu && Kodogu.active) {
+    // 小道具ゲームは全画面で重なっているので、楽屋は止めておく
   } else {
     if (!layoutReady) applyLayout();
     startIntro();
